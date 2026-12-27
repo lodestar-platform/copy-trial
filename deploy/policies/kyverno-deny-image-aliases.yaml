@@ -1,0 +1,56 @@
+# Closes the alias spellings of this repository's registry path.
+#
+# The signature policy matches a container's image string literally, so any port (ghcr.io:443), a
+# trailing dot, a different case or the old host docker.pkg.github.com pulls the same image without
+# being verified. This policy denies those spellings, and every image of the path that a volume
+# mounts, as no policy verifies those. It is the alias policy of the shared CI's generator, so both
+# change together.
+#
+# Render the placeholders in angle brackets with scripts/render-admission-policy.sh before
+# applying; see wiki/admission-control.md.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: deny-image-aliases
+  annotations:
+    policies.kyverno.io/title: Deny alias spellings of the service image path
+    policies.kyverno.io/category: Software Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/minversion: 1.20.0
+spec:
+  validationActions:
+    - Deny
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+          - pods/ephemeralcontainers
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        object.spec.?initContainers.orValue([]).map(c, c.image) +
+        object.spec.?ephemeralContainers.orValue([]).map(c, c.image)
+    - name: volumes
+      expression: >-
+        object.spec.?volumes.orValue([]).filter(v, v.?image.?reference.orValue('') != '').map(v, v.image.reference)
+    - name: ours
+      expression: >-
+        (variables.images + variables.volumes).filter(i, i.lowerAscii().matches(r'^(ghcr\.io|docker\.pkg\.github\.com)\.?(:[0-9]+)?/<owner>/<repo>/'))
+  validations:
+    - expression: "!variables.volumes.exists(i, i in variables.ours)"
+      message: >-
+        an image below ghcr.io/<owner>/<repo>/ is mounted as a volume, where it is not verified (wiki/admission-control.md)
+    - expression: >-
+        variables.images.all(i, !(i in variables.ours) || i.startsWith('ghcr.io/<owner>/<repo>/'))
+      message: >-
+        use the lowercase image name ghcr.io/<owner>/<repo>/...; a port or another case would skip verification (wiki/admission-control.md)

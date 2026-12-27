@@ -1,0 +1,39 @@
+# pnpm reads its settings from this file (a project of its own; .npmrc holds only auth and registry settings).
+# The same policy as the frontend: wiki/frontend-deployment.md#install-scripts.
+
+# The store and the cache live in the repository's gitignored .tools/, never under $HOME.
+storeDir: ../.tools/pnpm/store
+cacheDir: ../.tools/pnpm/cache
+
+# Resolve, and accept from the lockfile, only releases at least 7 days old (10080 minutes), transitive ones included.
+minimumReleaseAge: 10080
+
+# Only direct dependencies may come from git or a tarball URL.
+blockExoticSubdeps: true
+
+# Fail when a package's trust evidence drops (for example from provenance to none) against its earlier releases.
+trustPolicy: no-downgrade
+
+# Never download another pnpm, and keep pnpm's own record out of pnpm-lock.yaml: a lock with that record is two YAML
+# documents, which GitHub's dependency graph (and so Dependabot's alerts) cannot read. The version is enforced by
+# scripts/ci/check-pnpm-version.mjs, which every CI job and the image build run before they install (a local install
+# is not checked; make tools links only the pinned pnpm).
+pmOnFail: ignore
+
+# No dependency build script runs: every package that declares one is denied here, and an install fails on one not listed.
+strictDepBuilds: true
+allowBuilds:
+  fsevents: false
+
+# mermaid (through mermaid-isomorphic and rehype-mermaid) pins katex to a 0.16 release with a known advisory; this takes the fixed 0.18 line. Drop the override once mermaid itself requires katex 0.18.2 or newer.
+overrides:
+  katex: '>=0.18.2 <0.20'
+  # svgo 4.1 asks for css-what 7, which has three advisories (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,
+  # GHSA-9j36-46c5-8qff). 8.1 fixes them. Remove this entry when svgo depends on css-what 8.
+  css-what: '>=8.1.0 <9'
+  # svgo 4.1 asks for css-select 6, which keeps domutils on 3.x, and domutils up to 4.0.2 has six advisories
+  # (GHSA-67qx-9g9r-35qr, GHSA-42h4-gpjh-8xhf, GHSA-qx47-vpjg-465w, GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj,
+  # GHSA-pvqx-4ghw-x6gp). css-select 7 accepts domutils 4, and 4.1 fixes them. Remove the css-select entry when svgo
+  # depends on css-select 7, and the domutils entry when css-select itself requires 4.1 or newer.
+  css-select: '>=7.0.0 <8'
+  domutils: '>=4.1.0 <5'

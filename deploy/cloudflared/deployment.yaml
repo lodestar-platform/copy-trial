@@ -1,0 +1,72 @@
+# The connector: 2 replicas spread over the nodes, the restricted Pod Security profile, a read-only
+# filesystem, no Kubernetes API token and the tunnel token as a file (never an environment variable).
+# Cloudflare supports each cloudflared release for one year, so the image is pinned by digest and moved with each release (renovate does it, or the guide's upgrade step).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+  annotations:
+    checkov.io/skip1: CKV_K8S_11=A CPU request and no CPU limit (ADR-0012)
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: cloudflared}
+  template:
+    metadata:
+      labels: {app: cloudflared}
+    spec:
+      priorityClassName: cloudflared
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532   # reads the token file (mode 0440, group-readable)
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: cloudflared}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: cloudflared}
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          args: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run"]
+          # cloudflared 2025.4.0 and later reads the token from this file.
+          env:
+            - name: TUNNEL_TOKEN_FILE
+              value: /run/secrets/tunnel/token
+          volumeMounts:
+            - {name: tunnel-token, mountPath: /run/secrets/tunnel, readOnly: true}
+          ports:
+            - {name: metrics, containerPort: 2000}
+          readinessProbe:
+            httpGet: {path: /ready, port: metrics}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ready, port: metrics}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 8
+          # A CPU request and no CPU limit (ADR-0012); the memory limit equals the request.
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+      volumes:
+        - name: tunnel-token
+          secret:
+            secretName: tunnel-token
+            defaultMode: 0440
+            items:
+              - {key: token, path: token}

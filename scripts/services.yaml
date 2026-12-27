@@ -1,0 +1,73 @@
+# =============================================================================
+# Rebuild & rollout — service registry
+# =============================================================================
+# Source of truth for scripts/rebuild-and-roll.sh. One entry per deployable
+# component. To bring a new service into the build → verify → roll → health
+# loop, add a row here — the script needs no edits.
+#
+# Global:
+#   namespace  default k8s namespace (override per run with --namespace)
+#
+# In namespace and workload, {release} is the release name (DEPLOY_RELEASE, else project.yaml) and {fullname} what
+# the chart names its objects with: fullnameOverride of the chart's values.<env>.yaml (--env) or values.yaml, else
+# the release name.
+#
+# Per service:
+#   key          short id; MUST match the app.kubernetes.io/component label so the
+#                script can find the pods to health-check
+#   label        human-readable name shown in the log banner
+#   dockerfile   Dockerfile path, relative to the repo root (the build context)
+#   image        target image reference name:tag (override the tag with --tag)
+#   workload     the Deployment to `kubectl rollout restart`
+#   container    container name for the in-pod health exec
+#   port         in-pod container port the probe talks to
+#   health_path  endpoint hit to confirm the component is serving
+#   probe_tool   how to speak HTTP from *inside* the pod. curl is NOT in every
+#                base image, so pick per service:
+#                  python -> the backend (its venv's interpreter; no curl, starts no shell)
+#                  curl  -> an image that ships curl
+#                  wget  -> an image with busybox wget
+#                  node  -> node:*-slim frontend (global fetch, no curl)
+#   scheme       http|https for the LOCAL port-forward URL (used by
+#                scripts/port-forward.sh; default http). The pods serve
+#                plaintext HTTP — TLS terminates at the ingress, never in the
+#                pod — so http is right for nearly every service. Set https only
+#                for a pod that itself serves TLS on its container port.
+#   verify       optional snippet run against the FRESHLY BUILT image
+#                (`docker run --rm --entrypoint <verify_entrypoint> <image> …`) to
+#                confirm the fix is baked in before we roll. Keep it single-line
+#                and free of single quotes. Non-zero exit aborts the rollout for
+#                THIS service (use --no-verify to skip, or --verify-warn to warn
+#                instead of abort). Omit to skip per-image verification.
+#   verify_entrypoint  interpreter the verify snippet runs under (default: sh,
+#                passed via `-c`). Set it when the runtime image has no shell:
+#                the backend uses its venv's Python (`-c`), the frontend's
+#                distroless base `/nodejs/bin/node` (`-e`).
+# =============================================================================
+
+namespace: "{release}"
+
+services:
+  - key: backend
+    label: Backend — FastAPI / Uvicorn
+    dockerfile: Dockerfile.backend
+    image: backend:dev
+    workload: "{fullname}-backend"
+    container: backend
+    port: 8000
+    health_path: /api/v1/health
+    probe_tool: python
+    verify_entrypoint: /app/.venv/bin/python
+    verify: 'import pathlib, sys, app.backend.db.run_migrations as m; d = pathlib.Path(m.__file__).parent / "migrations"; print("migrations dir: OK") if d.is_dir() else sys.exit("migrations dir: MISSING")'
+
+  - key: frontend
+    label: Frontend — Next.js standalone
+    dockerfile: Dockerfile.frontend
+    image: frontend:dev
+    workload: "{fullname}-frontend"
+    container: frontend
+    port: 3000
+    health_path: /api/healthz
+    probe_tool: node
+    verify_entrypoint: /nodejs/bin/node
+    verify: 'process.exit(require("fs").existsSync("/app/server.js")?0:1)'

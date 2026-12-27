@@ -1,0 +1,69 @@
+{{- $fullname := include "chart.fullname" . -}}
+Your release "{{ .Release.Name }}" (chart {{ .Chart.Name }} {{ .Chart.Version }})
+has been installed into namespace "{{ .Release.Namespace }}".
+
+  environment : {{ .Values.environment }}
+  db namespace: {{ include "chart.dbNamespace" . }}
+  database    : {{ if .Values.postgresql.enabled }}in-cluster PostgreSQL ({{ include "chart.dbHost" . }}){{ else }}external managed DB ({{ .Values.externalDatabase.host }}){{ end }}
+
+{{- if .Values.config.BACKEND_GRACEFUL_TIMEOUT }}
+
+⚠ config.BACKEND_GRACEFUL_TIMEOUT is deprecated and goes at the next minor release: use config.BACKEND_GRACEFUL_TIMEOUT_SECONDS
+{{- end }}
+
+Verify the rollout:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} get job {{ include "chart.migrationJobName" . }}   # this revision's migration Job
+
+{{- if eq .Values.edge.mode "tunnel" }}
+
+Edge mode "tunnel": no Ingress or HTTPRoute is rendered. Add one published route per line below to
+the tunnel (hostname, path, service URL; see the edge docs in wiki/infrastructure.md).
+The path is the regular expression cloudflared matches (anchored here: it is unanchored otherwise);
+(empty) is the catch-all. Routes match in order and the first match wins: the lines are sorted as the
+Gateway and Ingress modes match (exact paths first, then the longest prefix, the catch-all last), so keep
+each host's lines in this order, and create the host's Access application first.
+Cloudflare terminates TLS for the public hostnames; the hop from cloudflared to the Service is http:
+{{- range $role := include "chart.edgeRoles" . | fromJsonArray }}
+{{- $routes := include "chart.edgeRoutes" (dict "ctx" $ "role" $role) | fromJsonArray }}
+{{- /* Gateway and Ingress order Exact first, then the longest prefix, the catch-all last; the first match
+     wins here, so print each host's routes in that order whatever the order of edge.routes. */}}
+{{- $keys := list }}
+{{- range $i, $r := $routes }}
+{{- $class := 1 }}
+{{- if eq (include "chart.edgeTunnelPath" $r) "" }}{{ $class = 2 }}{{ else if eq $r.match "Exact" }}{{ $class = 0 }}{{ end }}
+{{- $keys = append $keys (printf "%d%04d%03d" $class (sub 9999 (len $r.path)) $i) }}
+{{- end }}
+{{- range $k := sortAlpha $keys }}
+{{- $r := index $routes (atoi (trunc -3 $k)) }}
+{{- $path := include "chart.edgeTunnelPath" $r }}
+  {{ printf "%-44s" (index $.Values.edge.hosts $role) }} {{ printf "%-24s" (default "(empty)" $path) }} http://{{ $r.name }}.{{ $.Release.Namespace }}.svc.cluster.local:{{ $r.port }}
+{{- end }}
+{{- end }}
+{{- else if eq .Values.edge.mode "gateway" }}
+
+Edge mode "gateway" hosts (https when the Gateway listener holds a certificate; the chart does not
+manage it):
+  APP  : {{ .Values.edge.hosts.root }}
+{{- with .Values.edge.hosts.api }}
+  API  : {{ . }}
+{{- end }}
+{{- else }}
+
+Edge mode "ingress" hosts:
+  APP  : http{{ if .Values.edge.ingress.tlsSecretName }}s{{ end }}://{{ .Values.edge.hosts.root }}
+{{- with .Values.edge.hosts.api }}
+  API  : http{{ if $.Values.edge.ingress.tlsSecretName }}s{{ end }}://{{ . }}
+{{- end }}
+{{- end }}
+
+Port-forward the backend API locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fullname }}-backend {{ include "chart.backendPort" . }}:{{ include "chart.backendPort" . }}
+  curl http://127.0.0.1:{{ include "chart.backendPort" . }}{{ include "chart.backendLivePath" . }}
+
+{{- if not .Values.postgresql.enabled }}
+
+NOTE: internal PostgreSQL is disabled — ensure externalDatabase.host/credentials
+are supplied (the app Secret's DB_USER / DB_PASSWORD, from the External Secrets Operator in
+prod) before the backend can serve traffic.
+{{- end }}

@@ -1,0 +1,37 @@
+# The gate profile: lite, standard or production; without the line, standard.
+profile: production
+# The frontend folders, the Dockerfiles and the documentation site's folder. A line left out means what exists.
+frontends: [frontend-nextjs, frontend-astro]
+dockerfiles: [Dockerfile.backend, Dockerfile.frontend, Dockerfile.frontend-astro, Dockerfile.waf]
+docs_site: docs-site
+# Folders with a chart, a pyproject.toml or a package.json of their own, beside the parts above.
+manifest_folders: [infra/k8s/bootstrap]
+# What the chart has beside its values files, for the shared CI's chart gate. Remove a part's files and its
+# line together; a project without a chart removes the block.
+chart:
+  resource_floor: 27
+  bootstrap_script: scripts/k8s-bootstrap.sh
+  rules: [prometheus-operator, gmp]
+  render_modes: [gateway, ingress, tunnel]
+  optional_objects: true
+  gmp_environment: prod
+  crd_sources: true
+  secretstore_dir: deploy/external-secrets
+  cloudflared_dir: deploy/cloudflared
+  ci_tests: true
+# The shared CI's kind and live-suite jobs: one job a line, its make targets in order (wiki/adaptation.md).
+kind_suites:
+  - {targets: [kind-live, kind-smoke, kind-shutdown-test, kind-admission-test], node: floor}
+  - {targets: [kind-migration-test], node: floor}
+  - {targets: [kind-first-install-test], node: floor}
+  - {targets: [kind-live, kind-smoke, kind-e2e, kind-csp-report-test, kind-shutdown-test, kind-admission-test], node: newest, browser: true}
+  - {targets: [kind-deploy-env-test, kind-preview-test], node: newest}
+  - {targets: [kind-drift-test, kind-tracing-redis-test, kind-external-secrets-test], node: newest}
+  - {targets: [kind-live, kind-e2e, kind-csp-report-test, kind-shutdown-test, kind-rolling-update-test], node: newest, frontend: astro, browser: true}
+live_suites:
+  - {targets: [ci-live-nextjs], browser: true}
+  - {targets: [ci-live-astro], frontend: astro, browser: true}
+# The name of this project: the Helm release name the scripts, make and the workflows use when none is
+# given (DEPLOY_RELEASE, or the repository variable SERVICE_NAME in CI). Lowercase letters, digits and -,
+# starting with a letter, at most 41 characters.
+name: copy-trial

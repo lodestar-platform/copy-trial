@@ -1,0 +1,97 @@
+# Adaptable service template (see wiki/getting-started.md)
+# WAF — Envoy with the Coraza proxy-wasm filter (OWASP CRS embedded), the optional third image
+# ===================================================================
+# Every input is pinned: the two base images by digest, the Coraza release asset by version and
+# sha256, and any Debian fix by version (apt checks it against the archive's signed indices). The
+# module is baked in, so Envoy loads it from a local file and fetches nothing at runtime.
+
+#################################
+# STAGE 0: The runtime base, declared once
+#################################
+# Distroless Envoy (no shell), the newest supported minor. Coraza's CI tests up to 1.33 (end of life);
+# the proxy-wasm ABI is stable, and this pin was proven by a run (Wasm loads, body and query attacks
+# get 403, benign GET and POST pass). Its configured user is 65532 (nonroot); the Pod runs as it.
+# The Debian fixes stage reads its dpkg records, and the final stage starts from it.
+FROM envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994 AS runtime-base
+
+#################################
+# Debian fixes the runtime base has not shipped yet
+#################################
+# Each <package>=<version> is fetched from the Debian archive and the runtime stage copies it over the
+# base; the build refuses an entry the base already has (scripts/docker/debian-fixes.sh). Empty is the
+# usual state; when to add or remove one: wiki/containerization.md#debian-fixes-the-base-has-not-shipped-yet.
+FROM debian:13-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS debian-fixes
+# glibc: CVE-2026-19499, CVE-2026-5435, CVE-2026-136270 and CVE-2026-84243 (High), fixed in 2.41-12+deb13u6.
+# Renovate proposes newer versions of these pins (renovate.json5, "Debian package pins..."): one
+# package=version per entry, the version exactly as Debian publishes it.
+ARG DEBIAN_FIXES="libc6=2.41-12+deb13u6"
+COPY --from=runtime-base / /base-root/
+COPY scripts/docker/debian-fixes.sh /usr/local/bin/debian-fixes
+RUN debian-fixes /base-root /out
+
+#################################
+# STAGE 1: Fetch and check the Coraza Wasm
+#################################
+FROM debian:13-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS wasm
+
+# The release asset's sha256 was recorded when the version was first pinned (trust on first use).
+# Renovate moves the version; the build then fails the checksum until the new asset's sha256 is set.
+# renovate: datasource=github-releases depName=corazawaf/coraza-proxy-wasm
+ARG CORAZA_WASM_VERSION=0.6.0
+ARG CORAZA_WASM_SHA256=cca4e3c75cf6b2e615907f936a1b6dcd0955250e0fb7d3b1c2ecef807d84603c
+
+# BuildKit checks the download against the sha256 before any step can use it.
+ADD --checksum=sha256:${CORAZA_WASM_SHA256} https://github.com/corazawaf/coraza-proxy-wasm/releases/download/${CORAZA_WASM_VERSION}/coraza-proxy-wasm-${CORAZA_WASM_VERSION}.zip /tmp/coraza.zip
+
+# The zip holds one deflated member, the module; gzip reads such a zip and checks its CRC (Debian has
+# no unzip). The Wasm magic number confirms the member is the module.
+RUN mkdir /out \
+    && gzip -dc < /tmp/coraza.zip > /out/coraza-proxy-wasm.wasm \
+    && printf '\000asm' > /tmp/magic \
+    && cmp -n 4 /tmp/magic /out/coraza-proxy-wasm.wasm \
+    && chmod 0444 /out/coraza-proxy-wasm.wasm
+
+############################
+# STAGE 2: Runtime
+############################
+# The distroless Envoy base (declared at the top), with the Debian fixes over it.
+FROM runtime-base AS runtime
+
+# The Debian fixes first, so every later layer sits on the fixed base.
+COPY --from=debian-fixes /out/ /
+
+# ---- Metadata ----
+ARG VERSION=0.0.0
+ARG VCS_REF=unknown
+ARG VCS_BRANCH=unknown
+ARG BUILD_DATE=unknown
+# The repository the image belongs to; GHCR links the package to it. CI passes the real URL.
+# Its owner, the vendor and authors labels. Empty unless the build passes it.
+ARG IMAGE_VENDOR=""
+ARG SOURCE_URL=unknown
+# The project's web address (the OCI url label). Empty unless the build passes it.
+ARG IMAGE_URL=""
+
+LABEL org.opencontainers.image.title="WAF" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.ref.name="${VCS_BRANCH}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.vendor="${IMAGE_VENDOR}" \
+      org.opencontainers.image.url="${IMAGE_URL}" \
+      org.opencontainers.image.authors="${IMAGE_VENDOR}"
+
+# Root-owned and read-only (mode 0444, set in the builder): Envoy reads the module, nothing rewrites
+# it. No --chmod here: it would also apply to the directory COPY creates, which Envoy could then not
+# enter.
+COPY --from=wasm /out/coraza-proxy-wasm.wasm /etc/envoy/coraza/coraza-proxy-wasm.wasm
+
+# No HEALTHCHECK: the image has no binary to probe with. Kubernetes probes the health listener the
+# chart configures (.github/container-images.yml: healthcheck_exempt).
+USER 65532:65532
+
+# The chart passes the whole Envoy configuration as arguments. Run bare, the image only prints its
+# version, instead of the base's default configuration (which binds the admin interface to every
+# address).
+CMD ["--version"]

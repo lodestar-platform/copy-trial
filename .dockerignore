@@ -1,0 +1,51 @@
+# Build context for every image (Dockerfile.backend and .frontend build from the repo root).
+# Keep host-only files out of the context: a host `node_modules` (native binaries built for the host
+# Node) must not overwrite the clean `pnpm install`, and no env file may reach a build stage, where Next.js
+# reads `.env*` at build time. CI builds from a clean checkout; local and kind builds do not.
+# tests/supply_chain/test_dockerignore.py checks this file against every COPY source.
+
+# VCS, tools and virtualenvs
+.git
+.venv
+.tools
+# Local-only state (the kind kubeconfig, generated secrets and certificates)
+.local
+.hypothesis
+# Every other root dot-entry (editor, agent and tool state, local notes): none is a build input
+.*
+
+# Documentation is not a build input
+wiki
+
+# The default SQLite database directory of a local run (the image creates its own, empty one)
+data
+backups
+
+# Dependencies and build output
+**/node_modules
+frontend-nextjs/.next
+output/
+**/__pycache__
+**/*.pyc
+.mypy_cache
+.ruff_cache
+.pytest_cache
+
+# Test and coverage output
+.coverage
+coverage.xml
+test-results/
+playwright-report/
+frontend-nextjs/test-results/
+frontend-nextjs/playwright-report/
+frontend-nextjs/.lighthouseci/
+frontend-astro/dist
+frontend-astro/server-config
+frontend-astro/.astro
+frontend-astro/test-results/
+frontend-astro/playwright-report/
+
+# Every env file (secrets stay out of the build context; no Dockerfile copies `.env.example`)
+.env
+**/.env
+**/.env.*

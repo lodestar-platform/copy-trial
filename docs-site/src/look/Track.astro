@@ -1,0 +1,10 @@
+---
+// Steps of one process, all in sight: number, name, one sentence, and who or what does it. steps: [{ t, d, by?, state? }].
+import State from './State.astro';
+const { label, steps } = Astro.props;
+const curly = (s) => s?.replace(/(\w)'(?=\w)/g, '$1\u2019');
+---
+
+<ol class="ls-track not-content" aria-label={label}>
+  {steps.map((s) => <li><strong>{curly(s.t)}</strong><p>{curly(s.d)}</p>{(s.by || s.state) && <p class="ls-by">{s.by && <span>{curly(s.by)}</span>}{s.state && <State is={s.state} />}</p>}</li>)}
+</ol>

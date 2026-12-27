@@ -1,0 +1,8 @@
+---
+// The one label: what is not there yet. Something that works carries none, so any other value stops the build.
+const { is } = Astro.props;
+const words = { now: 'Being built', planned: 'Planned' }[is];
+if (!words) throw new Error(`State takes "now" or "planned", not "${is}": leave out the label of what works`);
+---
+
+<span class="ls-pill" data-pagefind-ignore>{words}</span>

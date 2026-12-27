@@ -1,0 +1,15 @@
+rules:
+  # actionlint (1.7.12, the newest release) rejects the `$/...` self-repository syntax, so the
+  # workspace-relative `./` references stay. Revisit once actionlint supports `$/`.
+  self-repository:
+    disable: true
+  # The shared CI's workflows are taken by a final tag; every other `uses:` needs a commit. zizmor's ref-pin takes any
+  # tag or branch of these four paths: the hardening lint and the nested-actions check refuse all but vX.Y.Z.
+  unpinned-uses:
+    config:
+      policies:
+        lodestar-platform/pipelines/.github/workflows/reusable-ci.yml: ref-pin
+        lodestar-platform/pipelines/.github/workflows/reusable-build-sign-attest.yml: ref-pin
+        lodestar-platform/pipelines/.github/workflows/reusable-chart-release.yml: ref-pin
+        lodestar-platform/pipelines/.github/workflows/reusable-override-report.yml: ref-pin
+        "*": hash-pin

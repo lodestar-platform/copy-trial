@@ -1,0 +1,148 @@
+name: PR-Agent
+
+# An optional AI reviewer (PR-Agent, https://github.com/The-PR-Agent/pr-agent), advisory only: it reviews and
+# describes a pull request when it opens and answers slash commands, and is never a required check
+# (wiki/adr/0040-optional-ai-pr-review.md). Its token can edit a pull request's title, body and labels;
+# .pr_agent.toml keeps it to comments.
+# Off unless the repository variable PR_AGENT_ENABLED is `true`; the model key is the ANTHROPIC_KEY secret of the
+# `ai-review` environment (wiki/pr-agent-setup.md).
+# Trust:
+# - `gate` decides, with no environment, no secret and read rights only; `review` holds the key and runs only
+#   when `gate` says `run=true`.
+# - `pull_request` from this repository only: a fork's pull request gets a notice and no review. Never the
+#   trigger that runs a fork's pull request with the base repository's secrets. "This repository" is compared by
+#   repository ID, not name: an ID survives a rename and has no case to get wrong.
+# - Ordinary comments start no runner: the gate's `if:` passes only a pull request event or a comment that starts
+#   with `/`; the shell step below decides.
+# - `issue_comment`: only a supported slash command with no option token (`--name`, which would override
+#   .pr_agent.toml), on a pull request, from an owner, member or collaborator,
+#   not a bot, and only on a pull request from this repository (looked up through the API), so fork content
+#   never reaches the job with the key.
+# - Nothing is checked out: PR-Agent reads the diff through the API and its settings (.pr_agent.toml) from the
+#   default branch, so no pull request code is fetched or run.
+# Pin: the image, by tag and digest, is what runs, started by `docker run` from a `run:` step. A
+# `uses: docker://` step was refused by the repository's allowed-actions policy, and neither `pragent/pr-agent@*`
+# nor `docker://pragent/pr-agent:*` allowed it, hence the `run:` step.
+# The upstream action only builds `FROM pragent/pr-agent:github_action`, a rolling tag. Renovate moves the
+# tag and digest in `IMAGE`, and the provenance line below with them (renovate.json5).
+# The image corresponds to release v0.50.0, commit e673a02076ce09a4726c3d0c3cc85780e59ca52b.
+on:
+  pull_request:
+    # No `synchronize`: PR-Agent ignores a push unless its push trigger is on (wiki/pr-agent-setup.md, section 6).
+    types: [opened, reopened, ready_for_review]
+  # A comment trigger, made safe by `gate`: no checkout, owners, members and collaborators only, forks skipped,
+  # and the key only in the gated `review` job.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+
+permissions: {}
+
+# A literal prefix. A pull request's newer event replaces its running review; each comment is its own group.
+concurrency:
+  group: pr-agent-${{ github.event_name }}-${{ github.event.comment.id || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: PR-Agent gate
+    if: >-
+      vars.PR_AGENT_ENABLED == 'true' && (github.event_name == 'pull_request' ||
+      (github.event.issue.pull_request && startsWith(github.event.comment.body, '/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read # the head repository of a commented pull request
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Decide whether PR-Agent runs
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+          BASE_REPO_ID: ${{ github.repository_id }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          ON_PR: ${{ github.event.issue.pull_request && 'true' || 'false' }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+          BODY: ${{ github.event.comment.body }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commands='^/(review|describe|improve|ask|help)([[:space:]]|$)'
+          # PR-Agent reads `--section.key=value` in a comment as a setting, which could undo .pr_agent.toml
+          # (edit the title, body or labels). PR-Agent splits the comment like a POSIX shell, which drops quotes and
+          # backslashes (`"--k=v"`, `-""-k=v`, `\--k=v`), so those are removed first and any `--` left refuses it.
+          plain="$(tr -d "\"'\\\\" <<<"${BODY}")"
+          head="" reason=""
+          if [[ "${SENDER_TYPE}" == Bot ]]; then
+            reason="a bot started it"
+          elif [[ "${EVENT}" == pull_request ]]; then
+            head="${HEAD_REPO_ID}"
+          elif [[ "${EVENT}" != issue_comment || "${ON_PR}" != true ]]; then
+            reason="not a pull request"
+          elif [[ ! "${ASSOCIATION}" =~ ^(OWNER|MEMBER|COLLABORATOR)$ ]]; then
+            reason="the comment's author is not an owner, member or collaborator"
+          elif [[ ! "${BODY}" =~ ${commands} ]]; then
+            reason="not a supported command"
+          elif [[ "${plain}" == *--* ]]; then
+            reason="the comment holds -- (an option), which could override .pr_agent.toml"
+          elif [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            reason="no pull request number"
+          else
+            head="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" --jq '.head.repo.id // ""')"
+          fi
+          if [[ -z "${reason}" && ( -z "${head}" || "${head}" != "${BASE_REPO_ID}" ) ]]; then
+            reason="a fork's pull request"
+          fi
+          if [[ -n "${reason}" ]]; then
+            echo "::notice::PR-Agent skipped: ${reason}."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  review:
+    name: PR-Agent review (advisory)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds the model key; create it by hand (wiki/pr-agent-setup.md).
+    environment: ai-review
+    permissions:
+      contents: read
+      pull-requests: write # the review, description and suggestion comments
+      issues: write # the replies to slash commands (pull request comments go through the issues API)
+    steps:
+      - name: Run PR-Agent
+        env:
+          # renovate: image=pragent/pr-agent
+          IMAGE: pragent/pr-agent:0.50.0-github_action@sha256:548e894a88071180832b2f4233f734d0acd0db1a879e2fcbaa70bac8b8372ebe
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC.KEY: ${{ secrets.ANTHROPIC_KEY }}
+          # On a pull request event: review and describe; code suggestions only on request (/improve).
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "true"
+          github_action_config.auto_improve: "false"
+        # `-e NAME` copies a value from this step's environment, so no value is on the command line (dotted names
+        # are valid for Docker, not for a shell; `compgen -e` cannot list them, so they are named). Every GITHUB_* and
+        # RUNNER_* variable goes in too, as the old `docker://` step passed them; the event file is mounted
+        # and GITHUB_EVENT_PATH points at the mount, after the loop so it wins.
+        run: |
+          set -euo pipefail
+          names=()
+          while IFS= read -r name; do
+            names+=(-e "${name}")
+          done < <(compgen -e | grep -E '^(GITHUB|RUNNER)_' || true)
+          docker run --rm \
+            "${names[@]}" \
+            -e ANTHROPIC.KEY \
+            -e github_action_config.auto_review \
+            -e github_action_config.auto_describe \
+            -e github_action_config.auto_improve \
+            -e GITHUB_EVENT_PATH=/github/event.json \
+            -v "${GITHUB_EVENT_PATH}:/github/event.json:ro" \
+            "${IMAGE}"

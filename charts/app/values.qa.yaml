@@ -1,0 +1,46 @@
+# QA (pre-production validation gate). Images pulled from the private registry.
+environment: qa
+
+# Always re-pull in-cluster (images carry immutable per-commit tags in CI); only
+# `local` keeps IfNotPresent so the node-daemon image resolves off a bare tag.
+imagePullPolicy: Always
+
+images:
+  backend: {repository: copy-trial-backend, tag: latest, registry: ghcr.io/lodestar-platform/copy-trial}
+  frontend: {repository: copy-trial-frontend, tag: latest, registry: ghcr.io/lodestar-platform/copy-trial}
+  frontend-astro: {repository: copy-trial-frontend-astro, tag: latest, registry: ghcr.io/lodestar-platform/copy-trial}
+  waf: {repository: copy-trial-waf, tag: latest, registry: ghcr.io/lodestar-platform/copy-trial}
+
+config:
+  ENV: qa
+  DEBUG: "false"
+  LOG_LEVEL: INFO
+  # Same-origin, versioned: the browser calls /api/v1 and the Next.js server
+  # proxies it to BACKEND_URL (set in the ConfigMap). Relative => one bundle
+  # for every environment; no build-time API URL to inject per env.
+  NEXT_PUBLIC_API_URL: "/api/v1"
+
+edge:
+  hosts:
+    root: copy-trial-qa.copy-trial.example.test
+  ingress:
+    tlsSecretName: copy-trial-qa-tls
+
+postgresql:
+  enabled: true
+  # The data volume is on GKE's balanced persistent disk (SSD) for the database's latency; the
+  # backup volume keeps the chart's default class. The chart default stays cloud-neutral.
+  storage:
+    className: standard-rwo
+
+# The app Secret, and with the in-cluster PostgreSQL the database's password, from the External
+# Secrets Operator: a SecretStore of this name in each of the environment's namespaces, which reads
+# only this environment's secrets (wiki/gke-cluster-setup.md, External Secrets). The store name is a
+# placeholder the deploy refuses (guards.rejectPlaceholders): set the store you created. Moving to
+# another store (OpenBao, Infisical: wiki/security.md) changes these values only.
+secrets:
+  externalSecret:
+    enabled: true
+    secretStoreRef: {name: your-secret-store, kind: SecretStore}
+    remoteKeyTemplate: "copy-trial-qa-{key}"   # Secret Manager: <service>-<env>-<key>
+    remoteProperty: ""

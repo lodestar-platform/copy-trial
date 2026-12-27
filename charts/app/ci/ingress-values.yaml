@@ -1,0 +1,7 @@
+# ct lint/install values: the controller-agnostic Ingress edge.
+edge:
+  mode: ingress
+  ingress:
+    tlsSecretName: myservice-tls
+  # Required in this mode: the namespace the Ingress controller runs in (the NetworkPolicy peer).
+  namespaceSelector: {kubernetes.io/metadata.name: ingress-controller}

@@ -1,0 +1,25 @@
+/* Each Mermaid diagram is rendered twice at build time (src/lib/mermaid-themes.mjs): show the copy that matches the theme. */
+:root[data-theme='dark'] .diagram-light,
+:root:not([data-theme='dark']) .diagram-dark {
+  display: none;
+}
+
+.diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Mermaid's dark theme draws edge labels in light grey on a mid grey (axe color-contrast); white text reads. */
+.diagram-dark .edgeLabel,
+.diagram-dark .edgeLabel p {
+  color: #fff !important;
+}
+
+/* The search button's accessible name is "Search"; its visible Ctrl+K hint would make the visible text differ
+   from that name (axe label-content-name-mismatch). The shortcut still works (aria-keyshortcuts). */
+button[data-open-modal] kbd {
+  display: none !important;
+}
+
+/* the site's own logo over the start page's title; the empty edge of its tile is cut off the left side */
+.ls-open img.own-logo { display: block; width: 104px; height: 104px; margin: 0 0 -0.75rem -21px; clip-path: inset(12%); }
