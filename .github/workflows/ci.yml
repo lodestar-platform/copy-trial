@@ -1,5 +1,4 @@
 name: CI
-# A first pull request of the copy: this line changes the workflow, so every check runs.
 
 on:
   # labeled and unlabeled re-run the whole workflow (every job runs as on any other pull request event): the shared
